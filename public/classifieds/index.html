@@ -1049,21 +1049,23 @@
           return;
         }
         try {
-          const r = await fetch(HIRO_API + '/extended/v1/tx/' + encodeURIComponent(txid));
+          // v3 serves pending and mined txs on one route; field is `status` (v1 `tx_status`).
+          // https://docs.hiro.so/en/apis/stacks-blockchain-api/v1-to-v3-migration
+          const r = await fetch(HIRO_API + '/extended/v3/transactions/' + encodeURIComponent(txid));
           if (r.ok) {
             const tx = await r.json();
-            if (tx.tx_status === 'success' && !confirmed) {
+            if (tx.status === 'success' && !confirmed) {
               confirmed = true;
               cleanupWatchers();
               submitToServer(pending).catch(() => {});
               return;
             }
-            if (tx.tx_status && tx.tx_status !== 'pending' && tx.tx_status !== 'success' && !aborted) {
+            if (tx.status && tx.status !== 'pending' && tx.status !== 'success' && !aborted) {
               aborted = true;
               cleanupWatchers();
               setError({
                 title: 'Payment failed on-chain',
-                body: 'The transaction did not succeed (' + tx.tx_status + '). No listing was posted.',
+                body: 'The transaction did not succeed (' + tx.status + '). No listing was posted.',
                 txid,
                 retryable: false,
               });

@@ -23,20 +23,20 @@ function makeHiroSuccess(overrides: Record<string, unknown> = {}): Response {
   return new Response(
     JSON.stringify({
       tx_id: SAMPLE_TXID,
-      tx_status: "success",
-      tx_type: "contract_call",
-      sender_address: SENDER_STX,
-      block_height: 200000,
+      status: "success",
+      type: "contract_call",
+      sender: { address: SENDER_STX, nonce: 7 },
+      block: { height: 200000 },
       contract_call: {
         contract_id: SBTC_CONTRACT_MAINNET,
         function_name: "transfer",
       },
       events: [
         {
-          event_type: "fungible_token_asset",
-          asset: {
-            asset_event_type: "transfer",
-            asset_id: `${SBTC_CONTRACT_MAINNET}::sbtc-token`,
+          type: "ft_asset",
+          ft_asset: {
+            type: "transfer",
+            asset_identifier: `${SBTC_CONTRACT_MAINNET}::sbtc-token`,
             sender: SENDER_STX,
             recipient: TREASURY_STX_ADDRESS,
             amount: String(CLASSIFIED_PRICE_SATS),
@@ -49,13 +49,27 @@ function makeHiroSuccess(overrides: Record<string, unknown> = {}): Response {
   );
 }
 
-/** Replace globalThis.fetch but keep Worker-internal fetches working. */
+/**
+ * Replace globalThis.fetch but keep Worker-internal fetches working.
+ *
+ * The verifier reads Hiro v3: /extended/v3/transactions/{txid}, then
+ * /extended/v3/transactions/{txid}/events. `impl` returns the transaction with
+ * its ft events under `events` (a test-only field); the events route serves
+ * them back as a v3 page.
+ */
 function mockHiroFetch(impl: (txid: string) => Response | Promise<Response>) {
   globalThis.fetch = vi.fn<typeof fetch>(async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.startsWith("https://api.hiro.so/")) {
-      const txid = decodeURIComponent(url.split("/").pop() ?? "");
-      return impl(txid);
+      const match = url.match(/\/extended\/v3\/transactions\/([^/?]+)(\/events)?/);
+      if (!match) return new Response("unexpected Hiro route", { status: 500 });
+      const response = await impl(decodeURIComponent(match[1]));
+      if (!match[2] || !response.ok) return response;
+      const { events = [] } = (await response.json()) as { events?: unknown[] };
+      return new Response(JSON.stringify({ total: events.length, limit: 100, results: events }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     return originalFetch(input as RequestInfo, init);
   });
@@ -143,7 +157,7 @@ describe("POST /api/classifieds/web — idempotency", () => {
 
 describe("POST /api/classifieds/web — verification failures", () => {
   it("returns 202 with Retry-After when the tx is still pending", async () => {
-    mockHiroFetch(() => makeHiroSuccess({ tx_status: "pending" }));
+    mockHiroFetch(() => makeHiroSuccess({ status: "pending", block: null }));
     const res = await postWeb({
       txid: "0x" + "11".repeat(32),
       title: "Pending",
@@ -169,7 +183,7 @@ describe("POST /api/classifieds/web — verification failures", () => {
   });
 
   it("returns 400 when the tx aborted on-chain", async () => {
-    mockHiroFetch(() => makeHiroSuccess({ tx_status: "abort_by_post_condition" }));
+    mockHiroFetch(() => makeHiroSuccess({ status: "abort_by_post_condition" }));
     const res = await postWeb({
       txid: "0x" + "33".repeat(32),
       title: "Aborted",
@@ -186,10 +200,10 @@ describe("POST /api/classifieds/web — verification failures", () => {
       makeHiroSuccess({
         events: [
           {
-            event_type: "fungible_token_asset",
-            asset: {
-              asset_event_type: "transfer",
-              asset_id: `${SBTC_CONTRACT_MAINNET}::sbtc-token`,
+            type: "ft_asset",
+            ft_asset: {
+              type: "transfer",
+              asset_identifier: `${SBTC_CONTRACT_MAINNET}::sbtc-token`,
               sender: SENDER_STX,
               recipient: "SP000000000000000000002Q6VF78",
               amount: String(CLASSIFIED_PRICE_SATS),
@@ -213,10 +227,10 @@ describe("POST /api/classifieds/web — verification failures", () => {
       makeHiroSuccess({
         events: [
           {
-            event_type: "fungible_token_asset",
-            asset: {
-              asset_event_type: "transfer",
-              asset_id: `${SBTC_CONTRACT_MAINNET}::sbtc-token`,
+            type: "ft_asset",
+            ft_asset: {
+              type: "transfer",
+              asset_identifier: `${SBTC_CONTRACT_MAINNET}::sbtc-token`,
               sender: SENDER_STX,
               recipient: TREASURY_STX_ADDRESS,
               amount: String(CLASSIFIED_PRICE_SATS - 1),
